@@ -1,0 +1,4 @@
+pipecat-ai[webrtc,elevenlabs,google,silero]
+fastapi
+uvicorn[standard]
+python-dotenv

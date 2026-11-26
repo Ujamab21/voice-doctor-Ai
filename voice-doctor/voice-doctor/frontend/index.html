@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Front Desk</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#f2eee4;--card:#fbf9f3;--ink:#13201b;--mute:#6f776f;--line:#d9d3c3;--hot:#c4502b;--ok:#2f6b4f}
+*{box-sizing:border-box;margin:0}
+body{background:var(--paper);color:var(--ink);font:15px/1.5 "IBM Plex Mono",monospace;min-height:100vh}
+header{display:flex;justify-content:space-between;align-items:center;padding:28px 6vw;border-bottom:1px solid var(--line)}
+h1{font:600 28px "Fraunces",serif;letter-spacing:-.02em}
+h1 em{color:var(--hot);font-style:normal}
+button{font:inherit;cursor:pointer;border:0}
+.call{background:var(--ink);color:var(--paper);padding:12px 22px;border-radius:99px;transition:.2s}
+.call:hover{background:var(--hot)}
+main{display:grid;grid-template-columns:1.4fr 1fr;gap:40px;padding:36px 6vw}
+h2{font:400 13px "IBM Plex Mono";text-transform:uppercase;letter-spacing:.14em;color:var(--mute);margin-bottom:16px}
+.docs{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
+.doc{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.doc h3{font:600 19px "Fraunces",serif}
+.doc>p{color:var(--mute);font-size:12px;margin-bottom:10px}
+.day{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:8px}
+.day span{width:100%;font-size:11px;color:var(--mute)}
+.day i{font-style:normal;font-size:12px;border:1px solid var(--ink);border-radius:6px;padding:1px 7px}
+.day i.off{border-color:var(--line);color:#b5b1a3;text-decoration:line-through}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:14px 0;border-bottom:1px solid var(--line)}
+.row b{font:600 17px "Fraunces",serif}
+.row small{color:var(--mute)}
+.row.flash{animation:fl 2.4s}
+@keyframes fl{0%,40%{background:#f0c9b8}100%{background:transparent}}
+.empty{color:var(--mute)}
+#phone{position:fixed;right:24px;bottom:24px;width:340px;height:620px;max-height:calc(100vh - 48px);background:#0e1713;color:#eee9dc;border-radius:36px;box-shadow:0 30px 80px #0006;display:flex;flex-direction:column;padding:26px 20px 22px;transform:translateY(120%);opacity:0;transition:.45s cubic-bezier(.2,.9,.3,1);z-index:9}
+#phone.open{transform:none;opacity:1}
+.who{text-align:center}
+.who b{font:600 22px "Fraunces",serif;display:block}
+#status{color:#9aa79d;font-size:13px}
+#timer{font-size:13px;color:#e6a186}
+canvas{width:100%;height:70px;margin:12px 0}
+#log{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;font-size:13px;scrollbar-width:none}
+#log p{padding:8px 11px;border-radius:12px;max-width:88%}
+#log .agent{background:#1d2b24;align-self:flex-start}
+#log .you{background:#c4502b;align-self:flex-end}
+#card{display:none;background:var(--card);color:var(--ink);border-radius:14px;padding:12px;margin:10px 0;font-size:13px}
+#card.show{display:block;animation:fl 2s}
+#card b{font-family:"Fraunces",serif;font-size:16px}
+.ctl{display:flex;justify-content:center;gap:22px;margin-top:14px}
+.ctl button{width:54px;height:54px;border-radius:50%;background:#26352d;color:#fff;font-size:12px}
+.ctl .end{background:#c93a2b}
+.ctl .on{background:#eee9dc;color:#0e1713}
+@media(max-width:820px){main{grid-template-columns:1fr}#phone{inset:0;width:auto;height:auto;max-height:none;border-radius:0}}
+</style>
+</head>
+<body>
+<header><h1>Front <em>Desk</em></h1><button class="call" id="try">Try call</button></header>
+<main>
+  <section><h2>Doctors</h2><div class="docs" id="docs"></div></section>
+  <section><h2>Appointments</h2><div id="appts"></div></section>
+</main>
+
+<aside id="phone">
+  <div class="who"><b>Clinic Reception</b><span id="status">Connecting…</span> <span id="timer"></span></div>
+  <canvas id="wave"></canvas>
+  <div id="log"></div>
+  <div id="card"></div>
+  <div class="ctl"><button id="mute">Mute</button><button class="end" id="end">End</button></div>
+  <audio id="bot" autoplay></audio>
+</aside>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmtDay = d => new Date(d + "T00:00").toLocaleDateString("en-IN", {weekday: "short", day: "numeric", month: "short"});
+let seen = null, inCall = false;
+
+/* ---------- dashboard ---------- */
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    $("#docs").innerHTML = s.doctors.map(d => {
+      const days = {};
+      s.slots.filter(x => x.doctor_id === d.id).forEach(x => (days[x.date] ??= []).push(x));
+      return `<article class="doc"><h3>${d.name}</h3><p>${d.speciality}</p>` +
+        Object.entries(days).map(([day, sl]) => `<div class="day"><span>${fmtDay(day)}</span>` +
+          sl.map(x => `<i class="${x.booked ? "off" : ""}">${x.time}</i>`).join("") + `</div>`).join("") + `</article>`;
+    }).join("");
+    const ids = new Set(s.appointments.map(a => a.id));
+    $("#appts").innerHTML = s.appointments.length ? s.appointments.map(a =>
+      `<div class="row ${seen && !seen.has(a.id) ? "flash" : ""}"><b>${a.patient}</b><span>${a.time}</span>` +
+      `<small>${a.doctor} · ${fmtDay(a.date)}</small><small>${a.phone}</small></div>`).join("")
+      : `<p class="empty">No bookings yet.</p>`;
+    if (seen && inCall) for (const a of s.appointments) if (!seen.has(a.id)) showCard(a);
+    seen = ids;
+  } catch (e) {}
+}
+refresh(); setInterval(refresh, 1500);
+
+function showCard(a) {
+  const c = $("#card");
+  c.innerHTML = `<b>Booked ✓</b><br>${a.doctor}<br>${fmtDay(a.date)}, ${a.time}`;
+  c.className = ""; void c.offsetWidth; c.className = "show";
+}
+
+/* ---------- sounds ---------- */
+let ac, ringTimer;
+const tone = (f, d, v = .08) => { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain();
+  o.frequency.value = f; g.gain.value = v; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + d); };
+const ring = () => { tone(440, .4); setTimeout(() => tone(480, .4), 0); ringTimer = setInterval(() => { tone(440, .4); tone(480, .4); }, 1800); };
+
+/* ---------- call ---------- */
+let pc, dc, mic, userAn, botAn, t0, tick, raf, muted = false, lastBot = "";
+const addLine = (who, text) => { const p = document.createElement("p"); p.className = who; p.textContent = text;
+  $("#log").append(p); $("#log").scrollTop = 1e9; };
+
+function analyser(stream) {
+  const a = ac.createAnalyser(); a.fftSize = 128;
+  ac.createMediaStreamSource(stream).connect(a); return a;
+}
+function draw() {
+  const cv = $("#wave"), g = cv.getContext("2d"), w = cv.width = cv.clientWidth * 2, h = cv.height = cv.clientHeight * 2;
+  const buf = new Uint8Array(32), loud = a => { if (!a) return 0; a.getByteFrequencyData(buf); return buf.reduce((x, y) => x + y, 0); };
+  const a = loud(botAn) > loud(userAn) ? botAn : userAn;
+  g.clearRect(0, 0, w, h);
+  if (a) { a.getByteFrequencyData(buf);
+    buf.forEach((v, i) => { const bh = Math.max(4, v / 255 * h), x = i * (w / 32) + 4;
+      g.fillStyle = a === botAn ? "#eee9dc" : "#c4502b"; g.fillRect(x, (h - bh) / 2, w / 32 - 8, bh); }); }
+  raf = requestAnimationFrame(draw);
+}
+
+function onRtvi(m) {
+  if (m.label !== "rtvi-ai") return;
+  if (m.type === "user-transcription" && m.data.final) addLine("you", m.data.text);
+  if ((m.type === "bot-transcription" || m.type === "bot-output") && m.data.text && m.data.text !== lastBot) {
+    lastBot = m.data.text; addLine("agent", m.data.text); }
+}
+
+async function startCall() {
+  $("#phone").classList.add("open"); $("#log").innerHTML = ""; $("#card").className = "";
+  $("#status").textContent = "Ringing…"; $("#timer").textContent = ""; inCall = true;
+  ac = new AudioContext(); ring();
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({audio: true});
+    userAn = analyser(mic);
+    pc = new RTCPeerConnection({iceServers: [{urls: "stun:stun.l.google.com:19302"}]});
+    pc.addTransceiver(mic.getAudioTracks()[0], {direction: "sendrecv"});
+    pc.addTransceiver("video", {direction: "recvonly"});
+    dc = pc.createDataChannel("chat");
+    dc.onopen = () => dc.send(JSON.stringify({label: "rtvi-ai", type: "client-ready", id: crypto.randomUUID(),
+      data: {version: "1.0.0", about: {library: "front-desk"}}}));
+    dc.onmessage = e => { try { onRtvi(JSON.parse(e.data)); } catch {} };
+    pc.ontrack = e => { if (e.track.kind === "audio") { $("#bot").srcObject = e.streams[0]; botAn = analyser(e.streams[0]); } };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "connected") connected();
+      if (["failed", "closed", "disconnected"].includes(pc.connectionState)) endCall(); };
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(r => { if (pc.iceGatheringState === "complete") return r();
+      pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && r(); setTimeout(r, 2500); });
+    const ans = await (await fetch("/api/offer", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({sdp: pc.localDescription.sdp, type: pc.localDescription.type})})).json();
+    await pc.setRemoteDescription({sdp: ans.sdp, type: ans.type});
+  } catch (e) { console.error(e); $("#status").textContent = "Couldn't connect"; setTimeout(endCall, 1200); }
+}
+function connected() {
+  clearInterval(ringTimer); $("#status").textContent = "Connected"; t0 = Date.now();
+  tick = setInterval(() => { const s = ((Date.now() - t0) / 1000) | 0;
+    $("#timer").textContent = "· " + String((s / 60) | 0).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }, 500);
+  cancelAnimationFrame(raf); draw();
+}
+function endCall() {
+  if (!inCall) return; inCall = false;
+  clearInterval(ringTimer); clearInterval(tick); cancelAnimationFrame(raf); tone(330, .5);
+  try { pc && pc.close(); } catch {} mic && mic.getTracks().forEach(t => t.stop());
+  $("#status").textContent = "Call ended"; muted = false; $("#mute").classList.remove("on");
+  setTimeout(() => $("#phone").classList.remove("open"), 1400);
+}
+$("#try").onclick = () => !inCall && startCall();
+$("#end").onclick = endCall;
+$("#mute").onclick = e => { muted = !muted; mic && mic.getAudioTracks().forEach(t => t.enabled = !muted); e.target.classList.toggle("on", muted); };
+</script>
+</body>
+</html>
